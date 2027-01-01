@@ -1712,7 +1712,7 @@ def build_osint_html(*, flights: list[dict], quakes: list[dict],
         cs = f["cs"]
         fr = ""
         if cs and cs != "?":
-            kind = "aircraft" if "-" in cs else "flights"
+            kind = "aircraft" if ("-" in cs or re.match(r"^N\d{1,5}[A-Z]{1,2}$", cs)) else "flights"
             fr = (' <a class="fr24" href="https://www.flightradar24.com/data/'
                   + kind + '/' + html.escape(cs.lower())
                   + '" target="_blank" rel="noopener">FR24</a>')
