@@ -15,3 +15,6 @@ Thumbs.db
 
 # Generated OSINT page (workflow builds it)
 osint.html
+
+# Local backups
+*.bak-*
