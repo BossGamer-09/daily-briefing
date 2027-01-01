@@ -398,9 +398,14 @@ def fetch_military_flights() -> list[dict]:
             if lat is None or lon is None:
                 continue
             out.append({
-                "cs": (a.get("flight") or a.get("reg") or a.get("icao24") or "?").strip(),
-                "type": (a.get("desc") or a.get("t") or "").strip(),
-                "alt": a.get("alt_geom"),
+                "cs": (a.get("flight") or a.get("r") or a.get("icao24") or "?").strip(),
+                "type": (a.get("t") or a.get("desc") or "").strip(),
+                "reg": (a.get("r") or "").strip(),
+                "alt": int(a["alt_geom"]) if isinstance(a.get("alt_geom"), (int, float)) else (int(a["alt_baro"]) if isinstance(a.get("alt_baro"), (int, float)) else None),
+                "gs": round(a["gs"]) if isinstance(a.get("gs"), (int, float)) else None,
+                "track": round(a["track"]) if isinstance(a.get("track"), (int, float)) else None,
+                "squawk": str(a.get("squawk") or ""),
+                "emg": a.get("emergency") or "none",
                 "lat": round(lat, 3),
                 "lon": round(lon, 3),
             })
@@ -1550,13 +1555,37 @@ def build_osint_html(*, flights: list[dict], quakes: list[dict],
     flights_json = _json.dumps(flights)
     quakes_json = _json.dumps(quakes)
 
-    flight_items = "".join(
-        '<li><strong>' + html.escape(f["cs"]) + '</strong>'
-        + (' <span class="src">' + html.escape(f["type"]) + '</span>' if f["type"] else '')
-        + (' <span class="src">' + f"{f['alt']:,} ft</span>" if f["alt"] is not None else '')
-        + '</li>'
-        for f in flights[:80]
-    ) or '<li class="empty">No military traffic right now.</li>'
+    emg = [f for f in flights if f.get("emg") not in (None, "none")]
+    types: dict[str, int] = {}
+    for f in flights:
+        if f["type"]:
+            types[f["type"]] = types.get(f["type"], 0) + 1
+    top_types = ", ".join(f"{t} ×{n}" for t, n in sorted(types.items(), key=lambda kv: -kv[1])[:6])
+
+    def flight_li(f: dict) -> str:
+        bits = []
+        if f["type"]:
+            bits.append(html.escape(f["type"]))
+        if f["reg"] and f["reg"] != f["cs"]:
+            bits.append("tail " + html.escape(f["reg"]))
+        meta = []
+        if f["alt"] is not None:
+            meta.append(f"{f['alt']:,} ft")
+        if f["gs"] is not None:
+            meta.append(f"{f['gs']} kt")
+        if f["track"] is not None:
+            meta.append(f"hdg {f['track']:03d}°")
+        if f["squawk"]:
+            meta.append("sqk " + html.escape(f["squawk"]))
+        emg_html = (' <span class="emg">' + html.escape(f["emg"]) + '</span>'
+                    if f.get("emg") not in (None, "none") else "")
+        return ('<li><strong>' + html.escape(f["cs"]) + '</strong>'
+                + (' <span class="src">' + " · ".join(bits) + '</span>' if bits else '')
+                + emg_html
+                + ('<br><span class="src">' + " · ".join(meta) + '</span>' if meta else '')
+                + '</li>')
+
+    flight_items = "".join(flight_li(f) for f in flights[:80]) or '<li class="empty">No military traffic right now.</li>'
 
     quake_items = "".join(
         '<li><span class="qmag m' + ("45" if (q["mag"] or 0) >= 4.5 else
@@ -1624,6 +1653,8 @@ body {{
 #panel li {{ padding: 5px 2px; border-bottom: 1px solid #1a202b; }}
 #panel li:last-child {{ border-bottom: 0; }}
 .src {{ color: var(--muted); font-size: 11px; margin-left: 4px; }}
+.emg {{ background: #5a1a1a; color: #ff9e9e; border-radius: 4px;
+       padding: 0 5px; font-size: 11px; margin-left: 4px; }}
 .empty {{ color: var(--muted); font-style: italic; }}
 .qmag {{ display: inline-block; min-width: 44px; text-align: center;
   border-radius: 4px; font-weight: 700; font-size: 12px; padding: 1px 4px; }}
@@ -1649,7 +1680,8 @@ body {{
   <div id="panel">
     <h2>Stats</h2>
     <ul>
-      <li>{len(flights)} military aircraft tracked · {len(quakes)} quakes M2.5+ (24 h) · {len(gdelt)} conflict headlines (GDELT 24 h)</li>
+      <li>{len(flights)} military aircraft tracked · {len(emg)} in emergency · {len(quakes)} quakes M2.5+ (24 h) · {len(gdelt)} conflict headlines (GDELT 24 h)</li>
+      <li class="src">Fleet mix: {top_types or '—'}</li>
       <li class="src">Built {timestamp} · refresh hourly · adsb.lol + USGS + GDELT</li>
     </ul>
     <h2>Military aircraft (ADS-B)</h2>
@@ -1669,10 +1701,17 @@ L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_D
   attribution: '&copy; Esri, TomTom, Garmin, USGS', maxZoom: 16
 }}).addTo(map);
 FLIGHTS.forEach(f => {{
-  L.circleMarker([f.lat, f.lon], {{ radius: 4, color: '#0b0e14', weight: 1,
-    fillColor: '#4fc3f7', fillOpacity: 0.9 }})
-    .bindPopup('<b>' + f.cs + '</b><br>' + (f.type || '') + '<br>' +
-      (f.alt != null ? f.alt.toLocaleString() + ' ft' : ''))
+  const emg = f.emg && f.emg !== 'none';
+  const bits = [f.type, f.reg].filter(Boolean).join(' · ');
+  const meta = [];
+  if (f.alt != null) meta.push(f.alt.toLocaleString() + ' ft');
+  if (f.gs != null) meta.push(f.gs + ' kt');
+  if (f.track != null) meta.push('hdg ' + String(f.track).padStart(3, '0') + '°');
+  if (f.squawk) meta.push('sqk ' + f.squawk);
+  L.circleMarker([f.lat, f.lon], {{ radius: emg ? 6 : 4, color: '#0b0e14', weight: 1,
+    fillColor: emg ? '#ff5252' : '#4fc3f7', fillOpacity: 0.9 }})
+    .bindPopup('<b>' + f.cs + '</b><br>' + bits + '<br>' + meta.join(' · ') +
+      (emg ? '<br><b style="color:#ff5252">EMERGENCY: ' + f.emg + '</b>' : ''))
     .addTo(map);
 }});
 QUAKES.forEach(q => {{
