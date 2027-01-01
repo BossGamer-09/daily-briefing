@@ -175,20 +175,23 @@ def fetch_gdelt() -> list[Article]:
         "sort": "hybridrel",
     }
     url = f"https://api.gdeltproject.org/api/v2/doc/doc?{urlencode(params)}"
-    try:
-        data = _get_json(url, timeout=45)
-        return [
-            Article(
-                source=a.get("domain", "GDELT"),
-                title=a.get("title", "").strip(),
-                url=a.get("url", "#"),
-            )
-            for a in data.get("articles", [])[:10]
-            if a.get("title")
-        ]
-    except Exception as e:
-        log.warning("GDELT failed: %s", e)
-        return []
+    for attempt in (1, 2):
+        try:
+            data = _get_json(url, timeout=45)
+            arts = [
+                Article(
+                    source=a.get("domain", "GDELT"),
+                    title=a.get("title", "").strip(),
+                    url=a.get("url", "#"),
+                )
+                for a in data.get("articles", [])[:10]
+                if a.get("title")
+            ]
+            if arts:
+                return arts
+        except Exception as e:
+            log.warning("GDELT attempt %d failed: %s", attempt, e)
+    return []
 
 
 def fetch_hackernews() -> list[Article]:
@@ -406,6 +409,7 @@ def fetch_military_flights() -> list[dict]:
                 "track": round(a["track"]) if isinstance(a.get("track"), (int, float)) else None,
                 "squawk": str(a.get("squawk") or ""),
                 "emg": a.get("emergency") or "none",
+                "seen": int(a["seen"]) if isinstance(a.get("seen"), (int, float)) else None,
                 "lat": round(lat, 3),
                 "lon": round(lon, 3),
             })
@@ -436,6 +440,7 @@ def fetch_quakes() -> list[dict]:
                 "place": p.get("place", "?"),
                 "url": p.get("url", "#"),
                 "depth_km": round(coords[2], 1) if coords[2] is not None else None,
+                "felt": p.get("felt"),
                 "when": t.strftime("%b %-d, %H:%M"),
                 "lat": round(coords[1], 3),
                 "lon": round(coords[0], 3),
@@ -1562,6 +1567,8 @@ def build_osint_html(*, flights: list[dict], quakes: list[dict],
             types[f["type"]] = types.get(f["type"], 0) + 1
     top_types = ", ".join(f"{t} ×{n}" for t, n in sorted(types.items(), key=lambda kv: -kv[1])[:6])
 
+    flights.sort(key=lambda f: (f.get("emg") in (None, "none"), -(f.get("alt") or 0)))
+
     def flight_li(f: dict) -> str:
         bits = []
         if f["type"]:
@@ -1579,6 +1586,8 @@ def build_osint_html(*, flights: list[dict], quakes: list[dict],
             meta.append("sqk " + html.escape(f["squawk"]))
         emg_html = (' <span class="emg">' + html.escape(f["emg"]) + '</span>'
                     if f.get("emg") not in (None, "none") else "")
+        if f.get("seen") is not None:
+            bits.append("seen " + str(f["seen"]) + "s ago")
         return ('<li><strong>' + html.escape(f["cs"]) + '</strong>'
                 + (' <span class="src">' + " · ".join(bits) + '</span>' if bits else '')
                 + emg_html
@@ -1591,7 +1600,8 @@ def build_osint_html(*, flights: list[dict], quakes: list[dict],
         '<li><span class="qmag m' + ("45" if (q["mag"] or 0) >= 4.5 else
         "35" if (q["mag"] or 0) >= 3.5 else "25") + '">M' + f"{q['mag']:.1f}" + '</span> '
         + html.escape(q["place"])
-        + ' <span class="src">' + q["when"] + ' · ' + str(q["depth_km"]) + ' km</span>'
+        + ' <span class="src">' + q["when"] + ' · ' + str(q["depth_km"]) + ' km'
+        + (' · ' + str(q["felt"]) + ' felt' if q.get("felt") else '') + '</span>'
         + ' <a href="' + html.escape(q["url"]) + '" target="_blank" rel="noopener">USGS</a></li>'
         for q in quakes
     ) or '<li class="empty">No M2.5+ quakes in the past day.</li>'
@@ -1655,6 +1665,10 @@ body {{
 .src {{ color: var(--muted); font-size: 11px; margin-left: 4px; }}
 .emg {{ background: #5a1a1a; color: #ff9e9e; border-radius: 4px;
        padding: 0 5px; font-size: 11px; margin-left: 4px; }}
+#fq {{ width: 100%; margin: 4px 0 6px; padding: 6px 8px; font-size: 12px;
+  background: #0d1117; color: var(--text); border: 1px solid var(--border);
+  border-radius: 6px; }}
+#fq:focus {{ outline: 1px solid var(--accent); }}
 .empty {{ color: var(--muted); font-style: italic; }}
 .qmag {{ display: inline-block; min-width: 44px; text-align: center;
   border-radius: 4px; font-weight: 700; font-size: 12px; padding: 1px 4px; }}
@@ -1685,7 +1699,8 @@ body {{
       <li class="src">Built {timestamp} · refresh hourly · adsb.lol + USGS + GDELT</li>
     </ul>
     <h2>Military aircraft (ADS-B)</h2>
-    <ul>{flight_items}</ul>
+    <input id="fq" placeholder="filter aircraft…" autocomplete="off">
+    <ul id="flightlist">{flight_items}</ul>
     <h2>Earthquakes M2.5+, past day</h2>
     <ul>{quake_items}</ul>
     <h2>Conflict headlines (GDELT)</h2>
@@ -1722,6 +1737,13 @@ QUAKES.forEach(q => {{
       q.depth_km + ' km deep · ' + q.when + '<br><a href="' + q.url +
       '" target="_blank">USGS page</a>')
     .addTo(map);
+}});
+const fq = document.getElementById('fq');
+if (fq) fq.addEventListener('input', () => {{
+  const q = fq.value.trim().toLowerCase();
+  document.querySelectorAll('#flightlist li').forEach(li => {{
+    li.style.display = !q || li.textContent.toLowerCase().includes(q) ? '' : 'none';
+  }});
 }});
 function tickClock() {{
   const el = document.getElementById('az-clock');
