@@ -10,7 +10,7 @@ A static morning briefing that regenerates twice a day on GitHub Actions and pub
 
 | File | Purpose |
 |---|---|
-| `briefing.py` | Pulls all sources, writes `index.html` |
+| `briefing.py` | Pulls all sources, writes `index.html` and `osint.html` |
 | `requirements.txt` | Python dependencies |
 | `.github/workflows/daily-briefing.yml` | Runs the script twice daily, deploys to Pages |
 
@@ -61,14 +61,14 @@ https://YOURNAME.github.io/daily-briefing/
 
 The workflow runs:
 
-- **~7:00 AM Pacific** (14:00 UTC) — morning briefing
-- **~7:00 PM Pacific** (02:00 UTC next day) — evening briefing
+- **5:00 AM Arizona** (12:00 UTC) — morning briefing
+- **5:00 PM Arizona** (00:00 UTC next day) — evening briefing
 - **Whenever you push to `main`** — handy for testing changes
 - **Manually** — Actions tab → Run workflow
 
 > **Note:** GitHub's cron is best-effort and can be delayed up to ~15 minutes during peak hours. For a once-or-twice daily briefing this doesn't matter.
 
-> **Note:** The cron times are tuned for PDT (Pacific Daylight Time, UTC-7). When the US switches to PST (UTC-8) in November, the runs shift by an hour. If you care, edit the cron lines in the workflow.
+> **Note:** Times are Arizona (MST, UTC-7, no DST), so the schedule never shifts with the seasons.
 
 ---
 

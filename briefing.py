@@ -19,7 +19,7 @@ Sources (no API keys required):
       * The Space Devs (upcoming launches)
       * NASA NeoWs (near-Earth asteroids)
 
-Writes: index.html
+Writes: index.html and osint.html
 """
 
 from __future__ import annotations
@@ -41,7 +41,13 @@ import requests
 
 LOCATION_NAME = "Lynnwood, WA"
 LAT, LON = 47.8279, -122.3054
-TZ = ZoneInfo("America/Los_Angeles")
+# Arizona observes MST year-round (no DST), so page times and the 05:00/17:00
+# build schedule are stable all year.
+TZ = ZoneInfo("America/Phoenix")
+
+# OSINT page sources (keyless)
+MIL_FLIGHTS_URL = "https://api.adsb.lol/v2/mil"
+QUAKES_URL = "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.geojson"
 
 # Politically diverse mix: center-left, center, center-right, business
 LOCAL_FEEDS = [
@@ -367,6 +373,62 @@ def fetch_asteroids() -> list[dict]:
         log.warning("Asteroids failed: %s", e)
         return []
 
+
+
+# --- OSINT -----------------------------------------------------------------
+
+def fetch_military_flights() -> list[dict]:
+    """Worldwide military aircraft via adsb.lol /v2/mil (keyless)."""
+    try:
+        data = _get_json(MIL_FLIGHTS_URL, timeout=25)
+        ac = data.get("ac") if isinstance(data, dict) else data
+        out: list[dict] = []
+        for a in ac or []:
+            lat, lon = a.get("lat"), a.get("lon")
+            if lat is None or lon is None:
+                continue
+            out.append({
+                "cs": (a.get("flight") or a.get("reg") or a.get("icao24") or "?").strip(),
+                "type": (a.get("desc") or a.get("t") or "").strip(),
+                "alt": a.get("alt_geom"),
+                "lat": round(lat, 3),
+                "lon": round(lon, 3),
+            })
+            if len(out) >= 300:
+                break
+        return out
+    except Exception as e:
+        log.warning("adsb.lol mil failed: %s", e)
+        return []
+
+
+def fetch_quakes() -> list[dict]:
+    """USGS earthquakes M2.5+ past day, strongest first."""
+    try:
+        d = _get_json(QUAKES_URL, timeout=30)
+        feats = d.get("features", [])
+        feats.sort(key=lambda f: (f.get("properties", {}).get("mag") or 0), reverse=True)
+        out: list[dict] = []
+        for f in feats[:60]:
+            p = f.get("properties", {})
+            g = f.get("geometry", {})
+            coords = g.get("coordinates") or [None, None, None]
+            if coords[0] is None:
+                continue
+            t = datetime.fromtimestamp((p.get("time") or 0) / 1000, TZ)
+            out.append({
+                "mag": p.get("mag"),
+                "place": p.get("place", "?"),
+                "url": p.get("url", "#"),
+                "depth_km": round(coords[2], 1) if coords[2] is not None else None,
+                "when": t.strftime("%b %-d, %H:%M"),
+                "lat": round(coords[1], 3),
+                "lon": round(coords[0], 3),
+            })
+        return out
+    except Exception as e:
+        log.warning("USGS quakes failed: %s", e)
+        return []
 
 
 # --- MARKETS --------------------------------------------------------------
@@ -797,35 +859,56 @@ def build_html(*, weather, air, sun, tides, space_wx,
 <meta name="generated-at" content="{iso_built}">
 <style>
 :root {{
-  --bg: #0e1116; --panel: #161b22; --border: #30363d;
-  --text: #e6edf3; --muted: #8b949e;
+  --bg: #07090d; --panel: rgba(17, 21, 29, .82); --border: #232a36;
+  --border-hi: #38414f; --text: #e6edf3; --muted: #8b93a3;
   --accent: #58a6ff; --accent2: #f0883e;
   --up: #3fb950; --down: #f85149;
+  --shadow: 0 10px 30px rgba(0, 0, 0, .35);
 }}
 * {{ box-sizing: border-box; }}
+html {{ scroll-behavior: smooth; }}
 body {{
   font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
-  background: var(--bg); color: var(--text);
-  margin: 0; padding: 16px; line-height: 1.55;
+  background:
+    radial-gradient(1100px 500px at 85% -10%, rgba(88, 166, 255, .10), transparent 60%),
+    radial-gradient(900px 500px at -15% 25%, rgba(240, 136, 62, .07), transparent 60%),
+    var(--bg);
+  color: var(--text); margin: 0; padding: 0 16px 24px; line-height: 1.55;
 }}
-.wrap {{ max-width: 1100px; margin: 0 auto; }}
-header {{
+.wrap {{ max-width: 1150px; margin: 0 auto; }}
+.topbar {{
+  position: sticky; top: 0; z-index: 50;
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  max-width: 1150px; margin: 0 auto; padding: 10px 4px;
+  background: rgba(7, 9, 13, .85); backdrop-filter: blur(8px);
   border-bottom: 1px solid var(--border);
-  padding-bottom: 12px; margin-bottom: 20px;
 }}
-h1 {{ margin: 0 0 4px 0; font-size: 26px; }}
+.brand {{ font-weight: 700; font-size: 15px; }}
+.topbar nav {{ display: flex; gap: 4px; flex-wrap: wrap; margin-left: auto; }}
+.topbar nav a {{
+  color: var(--muted); font-size: 13px; text-decoration: none;
+  padding: 5px 10px; border-radius: 999px; border: 1px solid transparent;
+}}
+.topbar nav a:hover {{ color: var(--text); background: #1a2030; text-decoration: none; }}
+.topbar nav a.pill {{ border-color: var(--border-hi); color: var(--accent); }}
+.topbar nav a.pill:hover {{ background: rgba(88, 166, 255, .12); }}
+.clock {{ font-variant-numeric: tabular-nums; font-size: 12px; }}
+header.hero {{ padding: 18px 4px 4px; border-bottom: 0; }}
+h1 {{ margin: 0 0 4px 0; font-size: 28px; letter-spacing: -.3px; }}
 h1 .accent {{ color: var(--accent); }}
 .muted {{ color: var(--muted); font-size: 13px; }}
 .row {{ display: grid; grid-template-columns: 1fr; gap: 16px; }}
-@media (min-width: 860px) {{ .row.two {{ grid-template-columns: 1fr 1fr; }} }}
+@media (min-width: 900px) {{ .row.two {{ grid-template-columns: 1fr 1fr; }} }}
 .card {{
-  background: var(--panel); border: 1px solid var(--border);
-  border-radius: 10px; padding: 18px 22px; margin-bottom: 16px;
+  background: linear-gradient(180deg, rgba(22, 27, 34, .85), rgba(13, 17, 23, .9));
+  border: 1px solid var(--border); border-radius: 14px;
+  box-shadow: var(--shadow); padding: 18px 22px; margin: 16px 0;
 }}
+.card:hover {{ border-color: var(--border-hi); }}
 .card h2 {{
-  margin: 22px 0 10px 0; font-size: 16px; color: var(--accent2);
+  margin: 22px 0 10px 0; font-size: 13px; color: #9aa4b2;
   border-bottom: 1px solid var(--border); padding-bottom: 8px;
-  letter-spacing: 0.3px; text-transform: uppercase;
+  letter-spacing: .1em; text-transform: uppercase;
 }}
 .card h2:first-child {{ margin-top: 0; }}
 .card ul {{ padding-left: 20px; margin: 0; }}
@@ -834,8 +917,9 @@ a {{ color: var(--accent); text-decoration: none; }}
 a:hover {{ text-decoration: underline; }}
 .empty {{ color: var(--muted); font-style: italic; margin: 6px 0; }}
 .kv {{ font-size: 14px; margin: 6px 0; }}
-.tag {{ display: inline-block; padding: 2px 8px; border-radius: 4px;
-       font-size: 11px; margin-right: 6px; }}
+.tag {{ display: inline-block; padding: 2px 9px; border-radius: 999px;
+       font-size: 10px; letter-spacing: .08em; margin-right: 6px;
+       border: 1px solid var(--border-hi); }}
 .tag-gdelt   {{ background: #1f3a5f; color: #79c0ff; }}
 .tag-space   {{ background: #4a2d5f; color: #d2a8ff; }}
 .tag-spx     {{ background: #2d1f5f; color: #b8a8ff; }}
@@ -849,6 +933,7 @@ a:hover {{ text-decoration: underline; }}
 .tag-iss     {{ background: #1a4a4a; color: #8ae8e8; }}
 .tag-launch  {{ background: #4a1a1a; color: #ff9e9e; }}
 .tag-rock    {{ background: #3a3a1a; color: #d8d88a; }}
+.tag-osint   {{ background: #143a2a; color: #7ee8a2; }}
 .apod-img {{ width: 100%; max-height: 480px; object-fit: cover;
             border-radius: 8px; display: block; }}
 .apod-cap {{ font-size: 14px; margin: 8px 0 4px 0; }}
@@ -870,6 +955,7 @@ a:hover {{ text-decoration: underline; }}
 .quotes {{ width: 100%; border-collapse: collapse; font-size: 14px; }}
 .quotes td {{ padding: 6px 8px; border-bottom: 1px solid var(--border); }}
 .quotes tr:last-child td {{ border-bottom: 0; }}
+.quotes tr:hover td {{ background: rgba(88, 166, 255, .06); }}
 .qname {{ width: 50%; }}
 .qsym {{ color: var(--muted); font-size: 12px; margin-left: 4px; }}
 .qprice {{ font-variant-numeric: tabular-nums; text-align: right; }}
@@ -882,22 +968,36 @@ a:hover {{ text-decoration: underline; }}
 }}
 .footer a {{ color: var(--muted); }}
 .sentinel-link {{
-  display: inline-block; margin-top: 6px; padding: 8px 14px;
+  display: inline-block; margin: 6px 8px 0 0; padding: 8px 14px;
   background: #1f3a5f; color: #79c0ff; border-radius: 6px;
   text-decoration: none; font-size: 14px;
 }}
+.sentinel-link:hover {{ background: #26476f; text-decoration: none; }}
 </style>
 </head>
 <body>
+<div class="topbar">
+  <span class="brand"><span class="accent">☕</span> Daily Briefing</span>
+  <nav>
+    <a href="#env">Environment</a>
+    <a href="#markets">Markets</a>
+    <a href="#sentinel">Sentinel</a>
+    <a href="#space">Space</a>
+    <a href="#news">News</a>
+    <a class="pill" href="osint.html">OSINT map →</a>
+  </nav>
+  <span class="muted clock" id="az-clock"></span>
+  <span id="live-indicator" class="live-indicator off">⚪ initializing</span>
+</div>
 <div class="wrap">
 
-<header>
+<header class="hero">
   <h1><span class="accent">☕</span> Daily Briefing</h1>
-  <div class="muted">{timestamp} · {LOCATION_NAME} <span id="live-indicator" class="live-indicator off">⚪ initializing</span></div>
+  <div class="muted">{timestamp} · {LOCATION_NAME}</div>
 </header>
 
 <!-- Top row: at-a-glance environment -->
-<div class="card">
+<div class="card" id="env">
   <h2><span class="tag tag-wx">WEATHER</span> {LOCATION_NAME}</h2>
   <p class="kv" data-weather>{html.escape(weather)}</p>
 
@@ -915,7 +1015,7 @@ a:hover {{ text-decoration: underline; }}
 </div>
 
 <!-- Markets -->
-<div class="row two">
+<div class="row two" id="markets">
   <div class="card">
     <h2><span class="tag tag-mkt">STOCKS</span> Indexes</h2>
     {render_quotes(indexes, "{:,.2f}", kind="stock")}
@@ -930,19 +1030,20 @@ a:hover {{ text-decoration: underline; }}
 </div>
 
 <!-- Geopolitics -->
-<div class="card">
+<div class="card" id="sentinel">
   <h2>🌍 Sentinel — Live Geopolitical Globe</h2>
   <p class="kv">For the live map of conflicts, military flights, and SIGINT:</p>
   <a class="sentinel-link" href="{SENTINEL_URL}" target="_blank" rel="noopener">
     Open Sentinel →
   </a>
+  <a class="sentinel-link" href="osint.html">Open OSINT map →</a>
 
   <h2><span class="tag tag-gdelt">GDELT</span> Global Events — past 24h</h2>
   {render_articles(gdelt)}
 </div>
 
 <!-- 🚀 SPACE CARD -->
-<div class="card">
+<div class="card" id="space">
   <h2><span class="tag tag-space">APOD</span> NASA Picture of the Day</h2>
   {apod_block}
 
@@ -966,7 +1067,7 @@ a:hover {{ text-decoration: underline; }}
 </div>
 
 <!-- News -->
-<div class="card">
+<div class="card" id="news">
   <h2>Local — Seattle / Lynnwood</h2>
   {render_articles(local)}
 
@@ -975,11 +1076,12 @@ a:hover {{ text-decoration: underline; }}
 </div>
 
 <div class="footer">
-  Generated {iso_built} UTC by GitHub Actions ·
+  Generated {iso_built} UTC by GitHub Actions · page times in Arizona (MST) ·
   Sources: RSS · GDELT 2.0 · HN · Yahoo Finance · CoinGecko ·
   NOAA SWPC · NOAA Tides · Open-Meteo · Sunrise-Sunset · NASA APOD/NeoWs ·
   Spaceflight News · The Space Devs · Open Notify ·
-  Live updates via Cloudflare Worker
+  Live updates via Cloudflare Worker ·
+  <a href="osint.html">OSINT map</a>
 </div>
 
 </div>
@@ -1035,7 +1137,7 @@ function flash(el) {{
 function fmtPrice(n, withDollar = true) {{
   if (n == null) return '—';
   const opts = {{ minimumFractionDigits: 2, maximumFractionDigits: 2 }};
-  if (n >= 1000) opts.maximumFractionDigits = 0;
+  if (n >= 1000) {{ opts.minimumFractionDigits = 0; opts.maximumFractionDigits = 0; }}
   return (withDollar ? '$' : '') + n.toLocaleString('en-US', opts);
 }}
 
@@ -1259,12 +1361,184 @@ document.addEventListener('visibilitychange', () => {{
 // Update the "last X seconds ago" indicator every second
 setInterval(updateIndicator, 1000);
 
+// Arizona clock in the top bar (Phoenix observes MST year-round)
+function tickClock() {{
+  const el = $('#az-clock');
+  if (el) el.textContent = new Date().toLocaleTimeString('en-US', {{
+    hour: 'numeric', minute: '2-digit', second: '2-digit',
+    hour12: true, timeZone: 'America/Phoenix'
+  }}) + ' AZ';
+}}
+tickClock();
+setInterval(tickClock, 1000);
+
 // Boot
 scheduleAll();
 console.log('[live] updater started', CONFIG);
 
 </script>
 
+</body>
+</html>
+"""
+
+
+# --- OSINT PAGE ------------------------------------------------------------
+
+def build_osint_html(*, flights: list[dict], quakes: list[dict],
+                     gdelt: list[Article]) -> str:
+    import json as _json
+    now_local = datetime.now(TZ)
+    now_utc = datetime.now(timezone.utc)
+    timestamp = now_local.strftime("%A, %B %-d, %Y — %-I:%M %p %Z")
+    iso_built = now_utc.isoformat(timespec="seconds")
+    flights_json = _json.dumps(flights)
+    quakes_json = _json.dumps(quakes)
+
+    flight_items = "".join(
+        '<li><strong>' + html.escape(f["cs"]) + '</strong>'
+        + (' <span class="src">' + html.escape(f["type"]) + '</span>' if f["type"] else '')
+        + (' <span class="src">' + f"{f['alt']:,} ft</span>" if f["alt"] is not None else '')
+        + '</li>'
+        for f in flights[:80]
+    ) or '<li class="empty">No military traffic right now.</li>'
+
+    quake_items = "".join(
+        '<li><span class="qmag m' + ("45" if (q["mag"] or 0) >= 4.5 else
+        "35" if (q["mag"] or 0) >= 3.5 else "25") + '">M' + f"{q['mag']:.1f}" + '</span> '
+        + html.escape(q["place"])
+        + ' <span class="src">' + q["when"] + ' · ' + str(q["depth_km"]) + ' km</span>'
+        + ' <a href="' + html.escape(q["url"]) + '" target="_blank" rel="noopener">USGS</a></li>'
+        for q in quakes
+    ) or '<li class="empty">No M2.5+ quakes in the past day.</li>'
+
+    gdelt_items = "".join(
+        '<li><a href="' + html.escape(a.url) + '" target="_blank" rel="noopener">'
+        + html.escape(a.title) + '</a> <span class="src">' + html.escape(a.source) + '</span></li>'
+        for a in gdelt
+    ) or '<li class="empty">No items.</li>'
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="3600">
+<title>OSINT — Military &amp; Seismic — {timestamp}</title>
+<meta name="generated-at" content="{iso_built}">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root {{
+  --bg: #07090d; --panel: rgba(17, 21, 29, .92); --border: #232a36;
+  --border-hi: #38414f; --text: #e6edf3; --muted: #8b93a3;
+  --accent: #58a6ff; --up: #3fb950; --down: #f85149;
+}}
+* {{ box-sizing: border-box; }}
+html, body {{ height: 100%; }}
+body {{
+  margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  background: var(--bg); color: var(--text); line-height: 1.45;
+}}
+#top {{
+  display: flex; align-items: center; gap: 12px; flex-wrap: wrap;
+  padding: 10px 14px; border-bottom: 1px solid var(--border);
+  background: rgba(7, 9, 13, .9); position: sticky; top: 0; z-index: 1200;
+}}
+#top .brand {{ font-weight: 700; font-size: 15px; }}
+#top .brand a {{ color: var(--text); text-decoration: none; }}
+#top .brand .accent {{ color: var(--accent); }}
+#top nav {{ margin-left: auto; display: flex; gap: 8px; }}
+#top nav a {{ color: var(--muted); font-size: 13px; text-decoration: none;
+  padding: 5px 10px; border-radius: 999px; border: 1px solid transparent; }}
+#top nav a:hover {{ color: var(--text); background: #1a2030; }}
+#top nav a.pill {{ border-color: var(--border-hi); color: var(--accent); }}
+.clock {{ font-variant-numeric: tabular-nums; font-size: 12px; color: var(--muted); }}
+#wrap {{ display: flex; height: calc(100% - 49px); }}
+#map {{ flex: 1; min-width: 0; }}
+#panel {{
+  width: 400px; flex-shrink: 0; overflow-y: auto; padding: 14px 16px;
+  border-left: 1px solid var(--border); background: var(--panel);
+}}
+#panel h2 {{
+  font-size: 12px; text-transform: uppercase; letter-spacing: .1em;
+  color: #9aa4b2; margin: 16px 0 6px; border-bottom: 1px solid var(--border);
+  padding-bottom: 6px;
+}}
+#panel h2:first-child {{ margin-top: 0; }}
+#panel ul {{ list-style: none; margin: 0; padding: 0; font-size: 13px; }}
+#panel li {{ padding: 5px 2px; border-bottom: 1px solid #1a202b; }}
+#panel li:last-child {{ border-bottom: 0; }}
+.src {{ color: var(--muted); font-size: 11px; margin-left: 4px; }}
+.empty {{ color: var(--muted); font-style: italic; }}
+.qmag {{ display: inline-block; min-width: 44px; text-align: center;
+  border-radius: 4px; font-weight: 700; font-size: 12px; padding: 1px 4px; }}
+.qmag.m45 {{ background: #5a1a1a; color: #ff9e9e; }}
+.qmag.m35 {{ background: #5a3a1a; color: #ffd28a; }}
+.qmag.m25 {{ background: #3a3a1a; color: #d8d88a; }}
+.leaflet-popup-content {{ font-size: 12px; }}
+.leaflet-popup-content a {{ color: #58a6ff; }}
+@media (max-width: 860px) {{
+  #wrap {{ flex-direction: column; }}
+  #panel {{ width: 100%; height: 45%; border-left: 0; border-top: 1px solid var(--border); }}
+}}
+</style>
+</head>
+<body>
+<div id="top">
+  <span class="brand"><span class="accent">🛰</span> <a href="index.html">OSINT</a> — military &amp; seismic</span>
+  <nav><a href="index.html">← Daily Briefing</a><a class="pill" href="https://sentinel.axonia.us/" target="_blank" rel="noopener">Sentinel globe</a></nav>
+  <span class="clock" id="az-clock"></span>
+</div>
+<div id="wrap">
+  <div id="map"></div>
+  <div id="panel">
+    <h2>Stats</h2>
+    <ul>
+      <li>{len(flights)} military aircraft tracked · {len(quakes)} quakes M2.5+ (24 h) · {len(gdelt)} conflict headlines (GDELT 24 h)</li>
+      <li class="src">Built {timestamp} · refresh hourly · adsb.lol + USGS + GDELT</li>
+    </ul>
+    <h2>Military aircraft (ADS-B)</h2>
+    <ul>{flight_items}</ul>
+    <h2>Earthquakes M2.5+, past day</h2>
+    <ul>{quake_items}</ul>
+    <h2>Conflict headlines (GDELT)</h2>
+    <ul>{gdelt_items}</ul>
+  </div>
+</div>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const FLIGHTS = {flights_json};
+const QUAKES = {quakes_json};
+const map = L.map('map').setView([24, 5], 2);
+L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{{z}}/{{y}}/{{x}}', {{
+  attribution: '&copy; Esri, TomTom, Garmin, USGS', maxZoom: 16
+}}).addTo(map);
+FLIGHTS.forEach(f => {{
+  L.circleMarker([f.lat, f.lon], {{ radius: 4, color: '#0b0e14', weight: 1,
+    fillColor: '#4fc3f7', fillOpacity: 0.9 }})
+    .bindPopup('<b>' + f.cs + '</b><br>' + (f.type || '') + '<br>' +
+      (f.alt != null ? f.alt.toLocaleString() + ' ft' : ''))
+    .addTo(map);
+}});
+QUAKES.forEach(q => {{
+  const col = q.mag >= 4.5 ? '#ff5252' : q.mag >= 3.5 ? '#ffb74d' : '#ffd28a';
+  L.circleMarker([q.lat, q.lon], {{ radius: 3 + (q.mag || 0) * 2, color: '#0b0e14',
+    weight: 1, fillColor: col, fillOpacity: 0.85 }})
+    .bindPopup('<b>M' + q.mag.toFixed(1) + '</b> ' + q.place + '<br>' +
+      q.depth_km + ' km deep · ' + q.when + '<br><a href="' + q.url +
+      '" target="_blank">USGS page</a>')
+    .addTo(map);
+}});
+function tickClock() {{
+  const el = document.getElementById('az-clock');
+  if (el) el.textContent = new Date().toLocaleTimeString('en-US', {{
+    hour: 'numeric', minute: '2-digit', second: '2-digit',
+    hour12: true, timeZone: 'America/Phoenix'
+  }}) + ' AZ';
+}}
+tickClock();
+setInterval(tickClock, 1000);
+</script>
 </body>
 </html>
 """
@@ -1327,14 +1601,19 @@ def main() -> int:
     log.info("Near-Earth asteroids...")
     asteroids = fetch_asteroids()
 
+    log.info("OSINT sources (military flights, quakes)...")
+    flights = fetch_military_flights()
+    quakes = fetch_quakes()
+
     log.info(
         "Counts — local:%d global:%d gdelt:%d hn:%d "
         "indexes:%d tickers:%d crypto:%d tides:%d "
-        "apod:%s spx_news:%d launches:%d asteroids:%d iss_crew:%s",
+        "apod:%s spx_news:%d launches:%d asteroids:%d iss_crew:%s "
+        "mil_flights:%d quakes:%d",
         len(local), len(global_), len(gdelt), len(hn),
         len(indexes), len(tickers), len(crypto), len(tides),
         "yes" if apod else "no", len(space_news), len(launches), len(asteroids),
-        iss.get("crew_count"),
+        iss.get("crew_count"), len(flights), len(quakes),
     )
 
     html_doc = build_html(
@@ -1348,6 +1627,12 @@ def main() -> int:
     with open("index.html", "w", encoding="utf-8") as f:
         f.write(html_doc)
     log.info("Wrote index.html (%d bytes)", len(html_doc))
+
+    log.info("Building OSINT page...")
+    osint_doc = build_osint_html(flights=flights, quakes=quakes, gdelt=gdelt)
+    with open("osint.html", "w", encoding="utf-8") as f:
+        f.write(osint_doc)
+    log.info("Wrote osint.html (%d bytes)", len(osint_doc))
     return 0
 
 
