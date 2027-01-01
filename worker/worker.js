@@ -93,9 +93,8 @@ export default {
 };
 
 async function fetchQuote(symbol, ctx, hist = false) {
-  const yahooUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
-    symbol
-  )}?interval=1d&range=${hist ? "7d" : "5d"}`;
+  const range = hist ? "7d" : "5d";
+  const hosts = ["query1.finance.yahoo.com", "query2.finance.yahoo.com"];
 
   // Use the Cloudflare cache so a popular symbol only hits Yahoo once per minute globally.
   const cacheKey = new Request(`https://cache.local/quote/${symbol}?hist=${hist ? 1 : 0}`, { method: "GET" });
@@ -105,22 +104,33 @@ async function fetchQuote(symbol, ctx, hist = false) {
     return await cached.json();
   }
 
-  try {
-    const r = await fetch(yahooUrl, {
-      headers: {
-        "User-Agent":
-          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
-        Accept: "application/json",
-      },
-      cf: { cacheTtl: EDGE_CACHE_SECONDS, cacheEverything: true },
-    });
-    if (!r.ok) {
-      console.log(`Yahoo ${symbol} returned ${r.status}`);
-      return null;
+  let result = null;
+  for (const host of hosts) {
+    const yahooUrl = `https://${host}/v8/finance/chart/${encodeURIComponent(
+      symbol
+    )}?interval=1d&range=${range}`;
+    try {
+      const r = await fetch(yahooUrl, {
+        headers: {
+          "User-Agent":
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+          Accept: "application/json",
+          "Accept-Language": "en-US,en;q=0.9",
+        },
+        cf: { cacheTtl: EDGE_CACHE_SECONDS, cacheEverything: true },
+      });
+      if (!r.ok) {
+        console.log(`Yahoo ${host} ${symbol} returned ${r.status}`);
+        continue;
+      }
+      const data = await r.json();
+      result = data?.chart?.result?.[0] || null;
+      if (result) break;
+    } catch (e) {
+      console.log(`Yahoo ${host} ${symbol} error: ${e.message}`);
     }
-    const data = await r.json();
-    const result = data?.chart?.result?.[0];
-    if (!result) return null;
+  }
+  if (!result) return null;
 
     const meta = result.meta || {};
     const price = meta.regularMarketPrice;

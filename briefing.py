@@ -24,10 +24,13 @@ Writes: index.html and osint.html
 from __future__ import annotations
 
 import html
+import json
 import logging
+import os
 import re
 import sys
 import time
+from pathlib import Path
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Iterable
@@ -514,6 +517,92 @@ def fetch_aviation_news() -> list[Article]:
         return []
 
 
+def fetch_hourly() -> str:
+    """Next 12 hours of temp/precip for the home location, compact string."""
+    params = {
+        "latitude": LAT, "longitude": LON,
+        "hourly": "temperature_2m,precipitation_probability",
+        "temperature_unit": "fahrenheit",
+        "timezone": "auto", "forecast_days": 1,
+    }
+    url = f"https://api.open-meteo.com/v1/forecast?{urlencode(params)}"
+    try:
+        w = _get_json(url, timeout=15)
+        h = w["hourly"]
+        now = datetime.now(TZ)
+        out = []
+        for t, temp, pop in zip(h["time"], h["temperature_2m"],
+                                h["precipitation_probability"]):
+            try:
+                dt = datetime.strptime(t, "%Y-%m-%dT%H:%M").replace(tzinfo=TZ)
+            except ValueError:
+                continue
+            if dt >= now and len(out) < 12:
+                out.append(f"{dt.strftime('%I').lstrip('0')}{dt.strftime('%p').lower()} {temp:.0f}°/{pop}%")
+        return " · ".join(out) if out else "Hourly unavailable."
+    except Exception as e:
+        log.warning("Hourly failed: %s", e)
+        return "Hourly unavailable."
+
+
+def fetch_bases() -> list[dict]:
+    """Military air/navy bases from OpenStreetMap Overpass (keyless)."""
+    q = ('[out:json][timeout:40];(node["military"~"^(air_base|navy_base|airfield|naval_base)$"];'
+         'way["military"~"^(air_base|navy_base)$"];);out center 800;')
+    url = "https://overpass-api.de/api/interpreter?" + urlencode({"data": q})
+    try:
+        data = _get_json(url, timeout=60)
+        out, seen = [], set()
+        for e in data.get("elements", []):
+            tags = e.get("tags", {})
+            name = tags.get("name") or tags.get("operator") or tags.get("name:en")
+            if not name:
+                continue
+            lat = e.get("lat") or (e.get("center") or {}).get("lat")
+            lon = e.get("lon") or (e.get("center") or {}).get("lon")
+            if lat is None or lon is None:
+                continue
+            key = (name, round(lat, 2), round(lon, 2))
+            if key in seen:
+                continue
+            seen.add(key)
+            out.append({"name": name, "type": tags.get("military", ""),
+                        "lat": round(lat, 3), "lon": round(lon, 3)})
+        return out
+    except Exception as e:
+        log.warning("Overpass bases failed: %s", e)
+        return []
+
+
+def fetch_ships() -> list[dict]:
+    """Ships from the operator ShadowBroker API when reachable, else the
+    committed snapshot in data/ships.json."""
+    base = os.environ.get("SHADOW_URL", "").rstrip("/")
+    if base:
+        headers = {"User-Agent": USER_AGENT}
+        tok = os.environ.get("SHADOW_TOKEN")
+        if tok:
+            headers["X-Operator-Key"] = tok
+        try:
+            data = _get_json(base + "/api/layer/ships", timeout=20, headers=headers)
+            recs = data if isinstance(data, list) else (data.get("records") or data.get("items") or [])
+            return [
+                {"name": r.get("name", "?"), "type": r.get("type", ""),
+                 "lat": r.get("lat"), "lng": r.get("lng") or r.get("lon"),
+                 "desc": r.get("desc", "")}
+                for r in recs if r.get("lat") is not None
+            ]
+        except Exception as e:
+            log.warning("ShadowBroker ships failed: %s", e)
+    snap = Path(__file__).parent / "data" / "ships.json"
+    if snap.exists():
+        try:
+            return json.loads(snap.read_text())
+        except Exception as e:
+            log.warning("ships.json failed: %s", e)
+    return []
+
+
 def fetch_airports() -> list[dict]:
     metars = fetch_metars()
     out = []
@@ -908,7 +997,7 @@ def render_airports(airports: list[dict]) -> str:
     return f'<table class="quotes apt">{"".join(rows)}</table>'
 
 
-def build_html(*, weather, air, sun, space_wx,
+def build_html(*, weather, hourly, air, sun, space_wx,
                indexes, tickers, crypto,
                local, global_, gdelt, hn,
                apod, space_news, iss, launches, asteroids,
@@ -1069,6 +1158,21 @@ a:hover {{ text-decoration: underline; }}
   text-decoration: none; font-size: 14px;
 }}
 .sentinel-link:hover {{ background: #26476f; text-decoration: none; }}
+.iconbtn {{ background: none; border: 1px solid var(--border); color: var(--text);
+  border-radius: 999px; padding: 4px 10px; cursor: pointer; font-size: 13px; }}
+.iconbtn:hover {{ background: #1a2030; }}
+.tscroll {{ overflow-x: auto; }}
+.hourly {{ font-variant-numeric: tabular-nums; font-size: 13px; color: var(--muted); }}
+body.light {{ --bg: #f2f4f8; --panel: #ffffff; --border: #d0d7de;
+  --border-hi: #b6c2cf; --text: #111827; --muted: #57606a; }}
+body.light .card {{ background: #ffffff; }}
+body.light .topbar {{ background: rgba(242, 244, 248, .88); }}
+body.light .iconbtn:hover {{ background: #e6e9ee; }}
+@media (max-width: 700px) {{
+  h1 {{ font-size: 22px; }}
+  .card {{ padding: 14px; }}
+  .topbar nav a {{ padding: 4px 8px; font-size: 12px; }}
+}}
 </style>
 </head>
 <body>
@@ -1083,6 +1187,7 @@ a:hover {{ text-decoration: underline; }}
     <a class="pill" href="osint.html">OSINT map →</a>
   </nav>
   <span class="muted clock" id="az-clock"></span>
+  <button id="theme" class="iconbtn" title="toggle light/dark">◐</button>
   <span id="live-indicator" class="live-indicator off">⚪ initializing</span>
 </div>
 <div class="wrap">
@@ -1096,6 +1201,8 @@ a:hover {{ text-decoration: underline; }}
 <div class="card" id="env">
   <h2><span class="tag tag-wx">WEATHER</span> {LOCATION_NAME}</h2>
   <p class="kv" data-weather>{html.escape(weather)}</p>
+  <h2><span class="tag tag-wx">HOURLY</span> Next 12 h</h2>
+  <p class="kv hourly">{html.escape(hourly)}</p>
 
   <h2><span class="tag tag-aqi">AIR QUALITY</span></h2>
   <p class="kv">{html.escape(air)}</p>
@@ -1111,14 +1218,14 @@ a:hover {{ text-decoration: underline; }}
 <div class="row two" id="markets">
   <div class="card">
     <h2><span class="tag tag-mkt">STOCKS</span> Indexes</h2>
-    {render_quotes(indexes, "{:,.2f}", kind="stock")}
+    <div class="tscroll">{render_quotes(indexes, "{:,.2f}", kind="stock")}</div>
     <h2><span class="tag tag-mkt">STOCKS</span> Watchlist</h2>
-    {render_quotes(tickers, "${:,.2f}", kind="stock")}
+    <div class="tscroll">{render_quotes(tickers, "${:,.2f}", kind="stock")}</div>
   </div>
 
   <div class="card">
     <h2><span class="tag tag-crypto">CRYPTO</span> Top coins</h2>
-    {render_quotes(crypto, "${:,.2f}", kind="crypto")}
+    <div class="tscroll">{render_quotes(crypto, "${:,.2f}", kind="crypto")}</div>
   </div>
 </div>
 
@@ -1537,6 +1644,17 @@ function tickClock() {{
 tickClock();
 setInterval(tickClock, 1000);
 
+// Theme toggle (persisted)
+(function () {{
+  const btn = document.getElementById('theme');
+  if (!btn) return;
+  if (localStorage.getItem('theme') === 'light') document.body.classList.add('light');
+  btn.addEventListener('click', () => {{
+    document.body.classList.toggle('light');
+    localStorage.setItem('theme', document.body.classList.contains('light') ? 'light' : 'dark');
+  }});
+}})();
+
 // Boot
 scheduleAll();
 console.log('[live] updater started', CONFIG);
@@ -1551,7 +1669,8 @@ console.log('[live] updater started', CONFIG);
 # --- OSINT PAGE ------------------------------------------------------------
 
 def build_osint_html(*, flights: list[dict], quakes: list[dict],
-                     gdelt: list[Article]) -> str:
+                     gdelt: list[Article],
+                     bases: list[dict], ships: list[dict]) -> str:
     import json as _json
     now_local = datetime.now(TZ)
     now_utc = datetime.now(timezone.utc)
@@ -1559,6 +1678,8 @@ def build_osint_html(*, flights: list[dict], quakes: list[dict],
     iso_built = now_utc.isoformat(timespec="seconds")
     flights_json = _json.dumps(flights)
     quakes_json = _json.dumps(quakes)
+    ships_json = _json.dumps(ships)
+    bases_json = _json.dumps(bases)
 
     emg = [f for f in flights if f.get("emg") not in (None, "none")]
     types: dict[str, int] = {}
@@ -1588,9 +1709,13 @@ def build_osint_html(*, flights: list[dict], quakes: list[dict],
                     if f.get("emg") not in (None, "none") else "")
         if f.get("seen") is not None:
             bits.append("seen " + str(f["seen"]) + "s ago")
+        cs = f["cs"]
+        fr = (' <a class="fr24" href="https://www.flightradar24.com/flight/'
+              + html.escape(cs) + '" target="_blank" rel="noopener">FR24</a>'
+              if cs and cs != "?" and "-" not in cs else "")
         return ('<li><strong>' + html.escape(f["cs"]) + '</strong>'
                 + (' <span class="src">' + " · ".join(bits) + '</span>' if bits else '')
-                + emg_html
+                + emg_html + fr
                 + ('<br><span class="src">' + " · ".join(meta) + '</span>' if meta else '')
                 + '</li>')
 
@@ -1611,6 +1736,19 @@ def build_osint_html(*, flights: list[dict], quakes: list[dict],
         + html.escape(a.title) + '</a> <span class="src">' + html.escape(a.source) + '</span></li>'
         for a in gdelt
     ) or '<li class="empty">No items.</li>'
+
+    ship_items = "".join(
+        '<li><strong>' + html.escape(s["name"]) + '</strong>'
+        + (' <span class="src">' + html.escape(s["type"]) + '</span>' if s.get("type") else '')
+        + ('<br><span class="src">' + html.escape(s["desc"]) + '</span>' if s.get("desc") else '')
+        + '</li>' for s in ships[:60]
+    ) or '<li class="empty">No ship data.</li>'
+
+    base_items = "".join(
+        '<li><strong>' + html.escape(b["name"]) + '</strong>'
+        + (' <span class="src">' + html.escape(b["type"]) + '</span>' if b.get("type") else '')
+        + '</li>' for b in bases[:80]
+    ) or '<li class="empty">No base data.</li>'
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -1677,9 +1815,26 @@ body {{
 .qmag.m25 {{ background: #3a3a1a; color: #d8d88a; }}
 .leaflet-popup-content {{ font-size: 12px; }}
 .leaflet-popup-content a {{ color: #58a6ff; }}
+.fr24 {{ color: var(--accent); font-size: 11px; text-decoration: none;
+  border: 1px solid var(--border-hi); border-radius: 4px; padding: 0 5px; }}
+.fr24:hover {{ background: rgba(88, 166, 255, .12); }}
+.toggles {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0; }}
+.toggles label {{ font-size: 12px; color: var(--muted); display: flex; gap: 4px;
+  align-items: center; cursor: pointer; }}
+.iconbtn {{ background: none; border: 1px solid var(--border); color: var(--text);
+  border-radius: 999px; padding: 4px 10px; cursor: pointer; font-size: 13px;
+  margin-left: auto; }}
+.iconbtn:hover {{ background: #1a2030; }}
+body.light {{ --bg: #f2f4f8; --panel: #ffffff; --border: #d0d7de;
+  --border-hi: #b6c2cf; --text: #111827; --muted: #57606a; }}
+body.light #top {{ background: rgba(242, 244, 248, .9); }}
+body.light #panel {{ background: #ffffff; }}
+body.light .iconbtn:hover {{ background: #e6e9ee; }}
 @media (max-width: 860px) {{
   #wrap {{ flex-direction: column; }}
   #panel {{ width: 100%; height: 45%; border-left: 0; border-top: 1px solid var(--border); }}
+  #top .brand {{ font-size: 13px; }}
+  #top nav a {{ padding: 4px 8px; font-size: 12px; }}
 }}
 </style>
 </head>
@@ -1694,13 +1849,24 @@ body {{
   <div id="panel">
     <h2>Stats</h2>
     <ul>
-      <li>{len(flights)} military aircraft tracked · {len(emg)} in emergency · {len(quakes)} quakes M2.5+ (24 h) · {len(gdelt)} conflict headlines (GDELT 24 h)</li>
+      <li>{len(flights)} aircraft · {len(emg)} emergency · {len(ships)} ships · {len(bases)} bases · {len(quakes)} quakes · {len(gdelt)} headlines</li>
       <li class="src">Fleet mix: {top_types or '—'}</li>
-      <li class="src">Built {timestamp} · refresh hourly · adsb.lol + USGS + GDELT</li>
+      <li class="src">Built {timestamp} · refresh hourly · adsb.lol + USGS + GDELT + OSM Overpass</li>
     </ul>
+    <div class="toggles" id="layers">
+      <label><input type="checkbox" data-layer="flights" checked> Aircraft</label>
+      <label><input type="checkbox" data-layer="quakes" checked> Quakes</label>
+      <label><input type="checkbox" data-layer="ships" checked> Ships</label>
+      <label><input type="checkbox" data-layer="bases" checked> Bases</label>
+      <button id="theme" class="iconbtn" title="toggle light/dark">◐</button>
+    </div>
     <h2>Military aircraft (ADS-B)</h2>
     <input id="fq" placeholder="filter aircraft…" autocomplete="off">
     <ul id="flightlist">{flight_items}</ul>
+    <h2>Ships</h2>
+    <ul>{ship_items}</ul>
+    <h2>Military bases (OSM)</h2>
+    <ul>{base_items}</ul>
     <h2>Earthquakes M2.5+, past day</h2>
     <ul>{quake_items}</ul>
     <h2>Conflict headlines (GDELT)</h2>
@@ -1711,10 +1877,16 @@ body {{
 <script>
 const FLIGHTS = {flights_json};
 const QUAKES = {quakes_json};
+const SHIPS = {ships_json};
+const BASES = {bases_json};
 const map = L.map('map').setView([24, 5], 2);
 L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/{{z}}/{{y}}/{{x}}', {{
   attribution: '&copy; Esri, TomTom, Garmin, USGS', maxZoom: 16
 }}).addTo(map);
+const gFlights = L.layerGroup().addTo(map);
+const gQuakes = L.layerGroup().addTo(map);
+const gShips = L.layerGroup().addTo(map);
+const gBases = L.layerGroup().addTo(map);
 FLIGHTS.forEach(f => {{
   const emg = f.emg && f.emg !== 'none';
   const bits = [f.type, f.reg].filter(Boolean).join(' · ');
@@ -1727,7 +1899,7 @@ FLIGHTS.forEach(f => {{
     fillColor: emg ? '#ff5252' : '#4fc3f7', fillOpacity: 0.9 }})
     .bindPopup('<b>' + f.cs + '</b><br>' + bits + '<br>' + meta.join(' · ') +
       (emg ? '<br><b style="color:#ff5252">EMERGENCY: ' + f.emg + '</b>' : ''))
-    .addTo(map);
+    .addTo(gFlights);
 }});
 QUAKES.forEach(q => {{
   const col = q.mag >= 4.5 ? '#ff5252' : q.mag >= 3.5 ? '#ffb74d' : '#ffd28a';
@@ -1736,8 +1908,36 @@ QUAKES.forEach(q => {{
     .bindPopup('<b>M' + q.mag.toFixed(1) + '</b> ' + q.place + '<br>' +
       q.depth_km + ' km deep · ' + q.when + '<br><a href="' + q.url +
       '" target="_blank">USGS page</a>')
-    .addTo(map);
+    .addTo(gQuakes);
 }});
+SHIPS.forEach(s => {{
+  L.circleMarker([s.lat, s.lng], {{ radius: 5, color: '#0b0e14', weight: 1,
+    fillColor: '#b48aff', fillOpacity: 0.9 }})
+    .bindPopup('<b>' + s.name + '</b><br>' + (s.type || '') + '<br>' + (s.desc || ''))
+    .addTo(gShips);
+}});
+BASES.forEach(b => {{
+  L.circleMarker([b.lat, b.lon], {{ radius: 4, color: '#0b0e14', weight: 1,
+    fillColor: '#3fb950', fillOpacity: 0.9 }})
+    .bindPopup('<b>' + b.name + '</b><br>' + (b.type || 'military'))
+    .addTo(gBases);
+}});
+document.querySelectorAll('#layers input[data-layer]').forEach(cb => {{
+  cb.addEventListener('change', () => {{
+    const g = {{ flights: gFlights, quakes: gQuakes, ships: gShips, bases: gBases }}[cb.dataset.layer];
+    if (!g) return;
+    cb.checked ? g.addTo(map) : map.removeLayer(g);
+  }});
+}});
+(function () {{
+  const btn = document.getElementById('theme');
+  if (!btn) return;
+  if (localStorage.getItem('theme') === 'light') document.body.classList.add('light');
+  btn.addEventListener('click', () => {{
+    document.body.classList.toggle('light');
+    localStorage.setItem('theme', document.body.classList.contains('light') ? 'light' : 'dark');
+  }});
+}})();
 const fq = document.getElementById('fq');
 if (fq) fq.addEventListener('input', () => {{
   const q = fq.value.trim().toLowerCase();
@@ -1822,6 +2022,13 @@ def main() -> int:
     aviation_news = fetch_aviation_news()
     airports = fetch_airports()
 
+    log.info("Hourly weather...")
+    hourly = fetch_hourly()
+
+    log.info("OSINT bases/ships...")
+    bases = fetch_bases()
+    ships = fetch_ships()
+
     log.info(
         "Counts — local:%d global:%d gdelt:%d hn:%d "
         "indexes:%d tickers:%d crypto:%d "
@@ -1834,7 +2041,7 @@ def main() -> int:
     )
 
     html_doc = build_html(
-        weather=weather, air=air, sun=sun, space_wx=space_wx,
+        weather=weather, hourly=hourly, air=air, sun=sun, space_wx=space_wx,
         indexes=indexes, tickers=tickers, crypto=crypto,
         local=local, global_=global_, gdelt=gdelt, hn=hn,
         apod=apod, space_news=space_news, iss=iss,
@@ -1847,7 +2054,8 @@ def main() -> int:
     log.info("Wrote index.html (%d bytes)", len(html_doc))
 
     log.info("Building OSINT page...")
-    osint_doc = build_osint_html(flights=flights, quakes=quakes, gdelt=gdelt)
+    osint_doc = build_osint_html(flights=flights, quakes=quakes, gdelt=gdelt,
+                                 bases=bases, ships=ships)
     with open("osint.html", "w", encoding="utf-8") as f:
         f.write(osint_doc)
     log.info("Wrote osint.html (%d bytes)", len(osint_doc))

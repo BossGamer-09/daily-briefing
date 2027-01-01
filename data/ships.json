@@ -1,0 +1,13 @@
+[
+  {"name": "USS Nimitz (CVN-68)", "type": "carrier", "lat": 47.5535, "lng": -122.64, "desc": "Puget Sound, WA (USNI 14 Dec 2026)"},
+  {"name": "USS Ronald Reagan (CVN-76)", "type": "carrier", "lat": 47.558, "lng": -122.636, "desc": "Bremerton, WA (USNI 9 Nov 2026)"},
+  {"name": "USS Dwight D. Eisenhower (CVN-69)", "type": "carrier", "lat": 36.9465, "lng": -76.3265, "desc": "Norfolk, VA (USNI 9 Nov 2026)"},
+  {"name": "USS Gerald R. Ford (CVN-78)", "type": "carrier", "lat": 18.0, "lng": 39.5, "desc": "Red Sea, Operation Epic Fury (USNI seed)"},
+  {"name": "USS John C. Stennis (CVN-74)", "type": "carrier", "lat": 36.98, "lng": -76.43, "desc": "Newport News, VA, refueling overhaul"},
+  {"name": "USS Harry S. Truman (CVN-75)", "type": "carrier", "lat": 36.0, "lng": 15.0, "desc": "Mediterranean Sea (USNI seed)"},
+  {"name": "USS George H.W. Bush (CVN-77)", "type": "carrier", "lat": 16.0, "lng": 63.96, "desc": "Arabian Sea (USNI 28 Dec 2026)"},
+  {"name": "USS Carl Vinson (CVN-70)", "type": "carrier", "lat": 32.684, "lng": -117.129, "desc": "San Diego, CA homeport"},
+  {"name": "USS Theodore Roosevelt (CVN-71)", "type": "carrier", "lat": 16.0, "lng": 64.04, "desc": "Arabian Sea (USNI 28 Dec 2026)"},
+  {"name": "USS Abraham Lincoln (CVN-72)", "type": "carrier", "lat": 32.6925, "lng": -117.1275, "desc": "Bremerton, WA (USNI 14 Dec 2026)"},
+  {"name": "USS George Washington (CVN-73)", "type": "carrier", "lat": 35.28, "lng": 139.67, "desc": "Yokosuka, Japan (USNI 28 Dec 2026)"}
+]
