@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import html
 import logging
+import re
 import sys
 import time
 from dataclasses import dataclass
@@ -220,7 +221,27 @@ NASA_KEY = "DEMO_KEY"  # 30 req/hr GLOBAL across all DEMO_KEY users; fine for ou
 
 
 def fetch_apod() -> dict | None:
-    """NASA Astronomy Picture of the Day. Returns dict or None."""
+    """NASA Image of the Day. RSS first (no key, no rate limit), API as fallback."""
+    try:
+        parsed = feedparser.parse("https://www.nasa.gov/rss/dyn/image_of_the_day.rss")
+        if parsed.entries:
+            e = parsed.entries[0]
+            img = ""
+            for enc in e.get("enclosures", []):
+                if enc.get("type", "").startswith("image") or not img:
+                    img = enc.get("url", "")
+            desc = re.sub(r"<[^>]+>", "", e.get("description", "") or "").strip()
+            return {
+                "title": e.get("title", ""),
+                "date": e.get("published", ""),
+                "url": img or e.get("link", ""),
+                "hdurl": img or e.get("link", ""),
+                "media_type": "image",
+                "explanation": desc,
+                "copyright": "",
+            }
+    except Exception as e:
+        log.warning("APOD RSS failed: %s", e)
     try:
         url = f"https://api.nasa.gov/planetary/apod?api_key={NASA_KEY}"
         d = _get_json(url, timeout=15)
@@ -418,6 +439,93 @@ def fetch_quakes() -> list[dict]:
     except Exception as e:
         log.warning("USGS quakes failed: %s", e)
         return []
+
+
+# --- AVIATION ---------------------------------------------------------------
+
+# Airports near Bisbee, AZ (31.4478, -109.0523), closest first.
+BISBEE_LAT, BISBEE_LON = 31.4478, -109.0523
+AVIATION_AIRPORTS = [
+    ("KBDE", "Bisbee Douglas Intl", 31.358, -108.942),
+    ("KSIY", "Sierra Vista Muni (Libby)", 31.352, -109.013),
+    ("KDMN", "Deming Muni", 32.278, -107.720),
+    ("KTUS", "Tucson Intl", 32.116, -110.941),
+    ("KHMN", "Holloman AFB (Las Cruces)", 32.986, -106.993),
+]
+
+
+def _dist_mi(lat: float, lon: float) -> float:
+    import math
+    dlat = math.radians(lat - BISBEE_LAT)
+    dlon = math.radians(lon - BISBEE_LON)
+    a = math.sin(dlat / 2) ** 2 + math.cos(math.radians(BISBEE_LAT)) * math.cos(math.radians(lat)) * math.sin(dlon / 2) ** 2
+    return 3959 * 2 * math.asin(math.sqrt(a))
+
+
+def fetch_atis(icao: str) -> tuple[str, str] | None:
+    """ATIS or CTAF/UNICOM frequency from AirNav, e.g. ('ATIS', '123.8 279.65')."""
+    try:
+        r = requests.get(f"https://www.airnav.com/airport/{icao}",
+                         headers={"User-Agent": USER_AGENT}, timeout=15)
+        m = re.search(r"(ATIS|CTAF(?:/UNICOM)?):&nbsp;</TD><TD[^>]*>([^<]+)", r.text)
+        if m:
+            return (m.group(1), m.group(2).strip())
+    except Exception as e:
+        log.warning("AirNav %s failed: %s", icao, e)
+    return None
+
+
+def fetch_metars() -> dict:
+    ids = ",".join(a[0] for a in AVIATION_AIRPORTS)
+    try:
+        data = _get_json(
+            f"https://aviationweather.gov/api/data/metar?ids={ids}&format=json",
+            timeout=20,
+        )
+        return {a["icaoId"]: a for a in data if isinstance(a, dict) and a.get("icaoId")}
+    except Exception as e:
+        log.warning("METAR failed: %s", e)
+        return {}
+
+
+def fetch_aviation_news() -> list[Article]:
+    try:
+        parsed = feedparser.parse(
+            "https://news.google.com/rss/search?q=aviation+OR+airport+when:2d&hl=en-US&gl=US&ceid=US:en"
+        )
+        out: list[Article] = []
+        for e in parsed.entries[:6]:
+            title = (e.get("title") or "").strip()
+            if title:
+                out.append(Article(source="Aviation", title=title, url=e.get("link") or "#"))
+        return out
+    except Exception as e:
+        log.warning("Aviation news failed: %s", e)
+        return []
+
+
+def fetch_airports() -> list[dict]:
+    metars = fetch_metars()
+    out = []
+    for icao, name, lat, lon in AVIATION_AIRPORTS:
+        freq = fetch_atis(icao)
+        m = metars.get(icao) or {}
+        wind = ""
+        if m.get("wspd") is not None and m.get("wdir") is not None:
+            wind = f"{m['wdir']:03d}° @ {m['wspd']} kt"
+        altim_inhg = f"{m['altim'] * 0.02953:.2f}" if m.get("altim") else ""
+        out.append({
+            "icao": icao,
+            "name": name,
+            "mi": round(_dist_mi(lat, lon)),
+            "freq_label": freq[0] if freq else "",
+            "freq": freq[1] if freq else "",
+            "wind": wind,
+            "vis": m.get("visib", ""),
+            "temp": f"{m['temp']}°C / {m['dewp']}°C" if m.get("temp") is not None else "",
+            "altim": altim_inhg,
+        })
+    return out
 
 
 # --- MARKETS --------------------------------------------------------------
@@ -675,7 +783,7 @@ def render_quotes(quotes: list[Quote], price_fmt: str = "${:,.2f}",
         else:
             data_attr = f'data-stock-sym="{html.escape(q.symbol)}"'
         rows.append(
-            f'<tr {data_attr}>'
+            f'<tr class="qrow" data-kind="{kind}" {data_attr}>'
             f'<td class="qname"><strong>{html.escape(q.name)}</strong> '
             f'<span class="qsym">{html.escape(q.symbol)}</span></td>'
             f'<td class="qprice">{price}</td>'
@@ -769,10 +877,32 @@ def render_asteroids(asteroids: list[dict]) -> str:
     return f'<ul>{"".join(items)}</ul><p class="muted" style="font-size:11px;margin-top:6px">LD = lunar distance (~384,400 km). Earth&rsquo;s atmosphere ends at ~0.0003 LD.</p>'
 
 
+def render_airports(airports: list[dict]) -> str:
+    if not airports:
+        return '<p class="empty">No airport data.</p>'
+    rows = []
+    for a in airports:
+        freq = (
+            f'<span class="atis">{html.escape(a["freq_label"])} {html.escape(a["freq"])}</span>'
+            if a["freq"] else '<span class="muted">no ATIS</span>'
+        )
+        metar = " · ".join(x for x in (a["wind"], a["vis"], a["temp"],
+                                       a["altim"] + " inHg" if a["altim"] else "") if x)
+        rows.append(
+            f'<tr><td><a href="https://www.airnav.com/airport/{a["icao"]}" '
+            f'target="_blank" rel="noopener"><strong>{html.escape(a["name"])}</strong></a> '
+            f'<span class="qsym">{a["icao"]}</span></td>'
+            f'<td>{a["mi"]} mi</td><td>{freq}</td>'
+            f'<td class="metar">{html.escape(metar) or "—"}</td></tr>'
+        )
+    return f'<table class="quotes apt">{"".join(rows)}</table>'
+
+
 def build_html(*, weather, air, sun, space_wx,
                indexes, tickers, crypto,
                local, global_, gdelt, hn,
-               apod, space_news, iss, launches, asteroids) -> str:
+               apod, space_news, iss, launches, asteroids,
+               aviation_news, airports) -> str:
     import json as _json
     now_local = datetime.now(TZ)
     now_utc = datetime.now(timezone.utc)
@@ -879,6 +1009,17 @@ a:hover {{ text-decoration: underline; }}
 .tag-launch  {{ background: #4a1a1a; color: #ff9e9e; }}
 .tag-rock    {{ background: #3a3a1a; color: #d8d88a; }}
 .tag-osint   {{ background: #143a2a; color: #7ee8a2; }}
+.tag-av      {{ background: #1a3a4a; color: #8ad8ff; }}
+.qrow {{ cursor: pointer; }}
+.atis {{ background: #143a2a; color: #7ee8a2; border-radius: 4px;
+        padding: 1px 6px; font-size: 12px; white-space: nowrap; }}
+.metar {{ color: var(--muted); font-size: 12px; }}
+.quotes.apt td {{ font-size: 13px; }}
+.sparkrow td {{ padding: 2px 8px 10px; }}
+.sparkrow svg {{ width: 100%; height: 44px; display: block; }}
+.sparkrow .up {{ stroke: var(--up); }}
+.sparkrow .down {{ stroke: var(--down); }}
+.sparkrow .hint {{ color: var(--muted); font-size: 11px; }}
 .apod-img {{ width: 100%; max-height: 480px; object-fit: cover;
             border-radius: 8px; display: block; }}
 .apod-cap {{ font-size: 14px; margin: 8px 0 4px 0; }}
@@ -982,6 +1123,14 @@ a:hover {{ text-decoration: underline; }}
 
   <h2><span class="tag tag-gdelt">GDELT</span> Global Events — past 24h</h2>
   {render_articles(gdelt)}
+</div>
+
+<!-- Aviation -->
+<div class="card" id="aviation">
+  <h2><span class="tag tag-av">AVIATION</span> Bisbee-area airports — ATIS &amp; METAR</h2>
+  {render_airports(airports)}
+  <h2><span class="tag tag-av">NEWS</span> Aviation headlines</h2>
+  {render_articles(aviation_news)}
 </div>
 
 <!-- 🚀 SPACE CARD -->
@@ -1105,6 +1254,70 @@ function updateRow(row, price, changePct, withDollar = true) {{
   chgEl.className = 'qchg ' + ((changePct ?? 0) >= 0 ? 'up' : 'down');
   chgEl.textContent = arrow + ' ' + fmtPct(changePct);
 }}
+
+// --- Clickable price history (sparklines) ----------------------------------
+const SPARK_CACHE = new Map();
+
+function sparkSvg(vals) {{
+  const w = 600, h = 44, p = 2;
+  const min = Math.min(...vals), max = Math.max(...vals);
+  const span = (max - min) || 1;
+  const pts = vals.map((v, i) =>
+    (p + i * (w - 2 * p) / (vals.length - 1)).toFixed(1) + ',' +
+    (h - p - (v - min) / span * (h - 2 * p)).toFixed(1)).join(' ');
+  const cls = vals[vals.length - 1] >= vals[0] ? 'up' : 'down';
+  return '<svg viewBox="0 0 ' + w + ' ' + h + '" preserveAspectRatio="none">' +
+    '<polyline points="' + pts + '" fill="none" class="' + cls + '" stroke-width="2"/></svg>';
+}}
+
+async function fetchHist(kind, sym) {{
+  if (kind === 'stock') {{
+    const r = await fetch(CONFIG.stockWorkerUrl + '/quote?symbols=' +
+      encodeURIComponent(sym) + '&hist=7', {{ cache: 'no-store' }});
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    const d = await r.json();
+    const closes = d[sym] && d[sym].closes;
+    return closes && closes.length > 1 ? closes : null;
+  }}
+  const id = CONFIG.cryptoMap[sym];
+  const r = await fetch('https://api.coingecko.com/api/v3/coins/' + id +
+    '/market_chart?vs_currency=usd&days=7', {{ cache: 'no-store' }});
+  if (!r.ok) throw new Error('HTTP ' + r.status);
+  const d = await r.json();
+  return d.prices && d.prices.length > 1 ? d.prices.map(p => p[1]) : null;
+}}
+
+document.addEventListener('click', async (ev) => {{
+  const tr = ev.target.closest('tr.qrow');
+  if (!tr) return;
+  const kind = tr.dataset.kind;
+  const sym = kind === 'stock' ? tr.dataset.stockSym : tr.dataset.cryptoSym;
+  if (!sym) return;
+  const next = tr.nextElementSibling;
+  if (next && next.classList.contains('sparkrow')) {{ next.remove(); return; }}
+  const row = document.createElement('tr');
+  row.className = 'sparkrow';
+  row.innerHTML = '<td colspan="3"><span class="hint">loading ' + sym + '…</span></td>';
+  tr.after(row);
+  try {{
+    const key = kind + ':' + sym;
+    let vals = SPARK_CACHE.get(key);
+    if (vals === undefined) {{
+      vals = await fetchHist(kind, sym);
+      SPARK_CACHE.set(key, vals);
+    }}
+    if (vals) {{
+      row.innerHTML = '<td colspan="3">' + sparkSvg(vals) + '</td>';
+    }} else {{
+      row.innerHTML = '<td colspan="3" class="hint">No inline history — opening the chart page.</td>';
+      window.open(kind === 'stock'
+        ? 'https://finance.yahoo.com/quote/' + encodeURIComponent(sym)
+        : 'https://www.coingecko.com/en/coins/' + CONFIG.cryptoMap[sym], '_blank');
+    }}
+  }} catch (e) {{
+    row.innerHTML = '<td colspan="3" class="hint">History unavailable (' + e.message + ')</td>';
+  }}
+}});
 
 // --- Stocks (via Cloudflare Worker) -----------------------------------------
 async function refreshStocks() {{
@@ -1544,6 +1757,10 @@ def main() -> int:
     flights = fetch_military_flights()
     quakes = fetch_quakes()
 
+    log.info("Aviation (news, airports, ATIS)...")
+    aviation_news = fetch_aviation_news()
+    airports = fetch_airports()
+
     log.info(
         "Counts — local:%d global:%d gdelt:%d hn:%d "
         "indexes:%d tickers:%d crypto:%d "
@@ -1561,6 +1778,7 @@ def main() -> int:
         local=local, global_=global_, gdelt=gdelt, hn=hn,
         apod=apod, space_news=space_news, iss=iss,
         launches=launches, asteroids=asteroids,
+        aviation_news=aviation_news, airports=airports,
     )
 
     with open("index.html", "w", encoding="utf-8") as f:

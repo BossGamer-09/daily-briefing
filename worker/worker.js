@@ -65,13 +65,14 @@ export default {
         .map(s => s.trim())
         .filter(Boolean)
         .slice(0, MAX_SYMBOLS_PER_REQUEST);
+      const hist = url.searchParams.get("hist") === "7";
 
       if (symbols.length === 0) {
         return jsonResponse({ error: "Pass ?symbols=AAPL,NVDA" }, 400, corsHeaders);
       }
 
       // Fetch all symbols in parallel
-      const results = await Promise.all(symbols.map(sym => fetchQuote(sym, ctx)));
+      const results = await Promise.all(symbols.map(sym => fetchQuote(sym, ctx, hist)));
 
       const out = {};
       for (const r of results) {
@@ -91,13 +92,13 @@ export default {
   },
 };
 
-async function fetchQuote(symbol, ctx) {
+async function fetchQuote(symbol, ctx, hist = false) {
   const yahooUrl = `https://query1.finance.yahoo.com/v8/finance/chart/${encodeURIComponent(
     symbol
-  )}?interval=1d&range=5d`;
+  )}?interval=1d&range=${hist ? "7d" : "5d"}`;
 
   // Use the Cloudflare cache so a popular symbol only hits Yahoo once per minute globally.
-  const cacheKey = new Request(`https://cache.local/quote/${symbol}`, { method: "GET" });
+  const cacheKey = new Request(`https://cache.local/quote/${symbol}?hist=${hist ? 1 : 0}`, { method: "GET" });
   const cache = caches.default;
   let cached = await cache.match(cacheKey);
   if (cached) {
@@ -140,6 +141,12 @@ async function fetchQuote(symbol, ctx) {
       market_state: meta.marketState || null,
       ts: Date.now(),
     };
+    if (hist) {
+      const closes = (result.indicators?.quote?.[0]?.close || []).filter(
+        (c) => typeof c === "number"
+      );
+      quote.closes = closes;
+    }
 
     // Cache it at Cloudflare's edge
     const cachedResp = new Response(JSON.stringify(quote), {
