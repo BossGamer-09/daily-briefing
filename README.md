@@ -77,7 +77,7 @@ The workflow runs:
 Open `briefing.py` and edit the **CONFIG** block at the top:
 
 ```python
-LOCATION_NAME = "Lynnwood, WA"
+LOCATION_NAME = "Bisbee, AZ"
 LAT, LON = 47.8279, -122.3054
 TZ = ZoneInfo("America/Los_Angeles")
 

@@ -11,7 +11,6 @@ Sources (no API keys required):
   - NOAA Space Weather (Kp + alerts)
   - Open-Meteo (weather + air quality)
   - Sunrise-Sunset.org
-  - NOAA Tides & Currents
   - 🚀 Space:
       * NASA APOD (image of the day)
       * Spaceflight News API (latest articles)
@@ -39,8 +38,8 @@ import requests
 
 # --- CONFIG ---------------------------------------------------------------
 
-LOCATION_NAME = "Lynnwood, WA"
-LAT, LON = 47.8279, -122.3054
+LOCATION_NAME = "Bisbee, AZ"
+LAT, LON = 31.4478, -109.0523
 # Arizona observes MST year-round (no DST), so page times and the 05:00/17:00
 # build schedule are stable all year.
 TZ = ZoneInfo("America/Phoenix")
@@ -51,9 +50,8 @@ QUAKES_URL = "https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.
 
 # Politically diverse mix: center-left, center, center-right, business
 LOCAL_FEEDS = [
-    ("KING 5 Seattle", "https://www.king5.com/feeds/syndication/rss/news/local"),
-    ("Seattle Times", "https://www.seattletimes.com/seattle-news/feed/"),
-    ("MyNorthwest", "https://mynorthwest.com/feed/"),
+    ("AZ Daily Star / Tucson", "https://tucson.com/search/?f=rss"),
+    ("AZ Capitol Times", "https://azcapitoltimes.com/feed/"),
 ]
 
 GLOBAL_FEEDS = [
@@ -71,7 +69,6 @@ GLOBAL_FEEDS = [
 
 MAX_PER_FEED = 4
 USER_AGENT = "DailyBriefing/2.0 (github-actions; personal-use)"
-SENTINEL_URL = "https://sentinel.axonia.us/"
 
 # Stocks via Cloudflare Worker (proxies Yahoo Finance with CORS).
 # Set this to your deployed Worker URL after one-time setup.
@@ -105,9 +102,8 @@ CRYPTO_COINS = [
     ("Dogecoin",  "dogecoin",     "DOGE"),
 ]
 
-# NOAA tide station — 9447130 = Seattle (closest to Edmonds/Lynnwood)
-TIDE_STATION = "9447130"
-TIDE_STATION_NAME = "Seattle"
+# Our OSINT globe
+SENTINEL_URL = "https://news.drawmyoshi.com/"
 
 # --- LOGGING --------------------------------------------------------------
 
@@ -135,13 +131,6 @@ class Quote:
     price: float | None
     change: float | None       # absolute change
     change_pct: float | None   # percent change
-
-
-@dataclass
-class TideEvent:
-    time: str   # local time string like "3:42 AM"
-    height: float
-    kind: str   # "H" or "L"
 
 
 # --- HTTP helper ----------------------------------------------------------
@@ -646,38 +635,6 @@ def fetch_sun() -> str:
         return "Sun times unavailable."
 
 
-def fetch_tides() -> list[TideEvent]:
-    """NOAA tide predictions for today, hi/low only."""
-    url = (
-        "https://api.tidesandcurrents.noaa.gov/api/prod/datagetter"
-        "?date=today&product=predictions&datum=mllw&interval=hilo"
-        f"&format=json&units=english&time_zone=lst_ldt&station={TIDE_STATION}"
-        "&application=daily-briefing-r1200"
-    )
-    try:
-        d = _get_json(url, timeout=15)
-        out: list[TideEvent] = []
-        for p in d.get("predictions", []):
-            t_str = p.get("t", "")  # "2026-04-26 03:42"
-            # Convert to "3:42 AM"
-            try:
-                dt = datetime.strptime(t_str, "%Y-%m-%d %H:%M")
-                pretty = dt.strftime("%-I:%M %p")
-            except ValueError:
-                pretty = t_str
-            out.append(
-                TideEvent(
-                    time=pretty,
-                    height=float(p.get("v", 0)),
-                    kind=p.get("type", ""),
-                )
-            )
-        return out
-    except Exception as e:
-        log.warning("Tides failed: %s", e)
-        return []
-
-
 # --- HTML BUILDER ---------------------------------------------------------
 
 def render_articles(arts: list[Article]) -> str:
@@ -728,18 +685,6 @@ def render_quotes(quotes: list[Quote], price_fmt: str = "${:,.2f}",
     if not rows:
         return '<p class="empty">No data.</p>'
     return f'<table class="quotes">{"".join(rows)}</table>'
-
-
-def render_tides(tides: list[TideEvent]) -> str:
-    if not tides:
-        return '<p class="empty">No tide data.</p>'
-    items = []
-    for t in tides:
-        kind = "High" if t.kind == "H" else "Low" if t.kind == "L" else t.kind
-        items.append(
-            f'<li><strong>{kind}</strong> · {html.escape(t.time)} · {t.height:.1f} ft</li>'
-        )
-    return f"<ul>{''.join(items)}</ul>"
 
 
 def render_apod(apod: dict | None) -> str:
@@ -824,7 +769,7 @@ def render_asteroids(asteroids: list[dict]) -> str:
     return f'<ul>{"".join(items)}</ul><p class="muted" style="font-size:11px;margin-top:6px">LD = lunar distance (~384,400 km). Earth&rsquo;s atmosphere ends at ~0.0003 LD.</p>'
 
 
-def build_html(*, weather, air, sun, tides, space_wx,
+def build_html(*, weather, air, sun, space_wx,
                indexes, tickers, crypto,
                local, global_, gdelt, hn,
                apod, space_news, iss, launches, asteroids) -> str:
@@ -981,7 +926,7 @@ a:hover {{ text-decoration: underline; }}
   <nav>
     <a href="#env">Environment</a>
     <a href="#markets">Markets</a>
-    <a href="#sentinel">Sentinel</a>
+    <a href="#sentinel">Globe</a>
     <a href="#space">Space</a>
     <a href="#news">News</a>
     <a class="pill" href="osint.html">OSINT map →</a>
@@ -1007,9 +952,6 @@ a:hover {{ text-decoration: underline; }}
   <h2><span class="tag tag-sun">SUN</span></h2>
   <p class="kv">{html.escape(sun)}</p>
 
-  <h2><span class="tag tag-tide">TIDES</span> {TIDE_STATION_NAME}</h2>
-  {render_tides(tides)}
-
   <h2><span class="tag tag-space">SPACE WX</span></h2>
   <p class="kv">{html.escape(space_wx)}</p>
 </div>
@@ -1031,10 +973,10 @@ a:hover {{ text-decoration: underline; }}
 
 <!-- Geopolitics -->
 <div class="card" id="sentinel">
-  <h2>🌍 Sentinel — Live Geopolitical Globe</h2>
+  <h2>🌍 Live Geopolitical Globe</h2>
   <p class="kv">For the live map of conflicts, military flights, and SIGINT:</p>
   <a class="sentinel-link" href="{SENTINEL_URL}" target="_blank" rel="noopener">
-    Open Sentinel →
+    Open OSINT globe →
   </a>
   <a class="sentinel-link" href="osint.html">Open OSINT map →</a>
 
@@ -1068,7 +1010,7 @@ a:hover {{ text-decoration: underline; }}
 
 <!-- News -->
 <div class="card" id="news">
-  <h2>Local — Seattle / Lynnwood</h2>
+  <h2>Local — Bisbee / Southeast Arizona</h2>
   {render_articles(local)}
 
   <h2>Global — Politically diverse mix</h2>
@@ -1078,7 +1020,7 @@ a:hover {{ text-decoration: underline; }}
 <div class="footer">
   Generated {iso_built} UTC by GitHub Actions · page times in Arizona (MST) ·
   Sources: RSS · GDELT 2.0 · HN · Yahoo Finance · CoinGecko ·
-  NOAA SWPC · NOAA Tides · Open-Meteo · Sunrise-Sunset · NASA APOD/NeoWs ·
+  NOAA SWPC · Open-Meteo · Sunrise-Sunset · NASA APOD/NeoWs ·
   Spaceflight News · The Space Devs · Open Notify ·
   Live updates via Cloudflare Worker ·
   <a href="osint.html">OSINT map</a>
@@ -1486,7 +1428,7 @@ body {{
 <body>
 <div id="top">
   <span class="brand"><span class="accent">🛰</span> <a href="index.html">OSINT</a> — military &amp; seismic</span>
-  <nav><a href="index.html">← Daily Briefing</a><a class="pill" href="https://sentinel.axonia.us/" target="_blank" rel="noopener">Sentinel globe</a></nav>
+  <nav><a href="index.html">← Daily Briefing</a><a class="pill" href="https://news.drawmyoshi.com/" target="_blank" rel="noopener">Live globe</a></nav>
   <span class="clock" id="az-clock"></span>
 </div>
 <div id="wrap">
@@ -1583,9 +1525,6 @@ def main() -> int:
     log.info("Sun times...")
     sun = fetch_sun()
 
-    log.info("Tides...")
-    tides = fetch_tides()
-
     log.info("APOD...")
     apod = fetch_apod()
 
@@ -1607,17 +1546,17 @@ def main() -> int:
 
     log.info(
         "Counts — local:%d global:%d gdelt:%d hn:%d "
-        "indexes:%d tickers:%d crypto:%d tides:%d "
+        "indexes:%d tickers:%d crypto:%d "
         "apod:%s spx_news:%d launches:%d asteroids:%d iss_crew:%s "
         "mil_flights:%d quakes:%d",
         len(local), len(global_), len(gdelt), len(hn),
-        len(indexes), len(tickers), len(crypto), len(tides),
+        len(indexes), len(tickers), len(crypto),
         "yes" if apod else "no", len(space_news), len(launches), len(asteroids),
         iss.get("crew_count"), len(flights), len(quakes),
     )
 
     html_doc = build_html(
-        weather=weather, air=air, sun=sun, tides=tides, space_wx=space_wx,
+        weather=weather, air=air, sun=sun, space_wx=space_wx,
         indexes=indexes, tickers=tickers, crypto=crypto,
         local=local, global_=global_, gdelt=gdelt, hn=hn,
         apod=apod, space_news=space_news, iss=iss,
