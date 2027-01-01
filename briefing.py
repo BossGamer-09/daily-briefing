@@ -1710,9 +1710,12 @@ def build_osint_html(*, flights: list[dict], quakes: list[dict],
         if f.get("seen") is not None:
             bits.append("seen " + str(f["seen"]) + "s ago")
         cs = f["cs"]
-        fr = (' <a class="fr24" href="https://www.flightradar24.com/flight/'
-              + html.escape(cs) + '" target="_blank" rel="noopener">FR24</a>'
-              if cs and cs != "?" and "-" not in cs else "")
+        fr = ""
+        if cs and cs != "?":
+            kind = "aircraft" if "-" in cs else "flights"
+            fr = (' <a class="fr24" href="https://www.flightradar24.com/data/'
+                  + kind + '/' + html.escape(cs.lower())
+                  + '" target="_blank" rel="noopener">FR24</a>')
         return ('<li><strong>' + html.escape(f["cs"]) + '</strong>'
                 + (' <span class="src">' + " · ".join(bits) + '</span>' if bits else '')
                 + emg_html + fr
